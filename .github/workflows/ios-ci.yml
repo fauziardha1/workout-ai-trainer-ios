@@ -1,0 +1,196 @@
+name: iOS CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (iOS Simulator)
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    env:
+      SCHEME: WorkoutAITrainer
+      DESTINATION: "platform=iOS Simulator,name=iPhone 16,OS=latest"
+      RESULT_BUNDLE: TestResults.xcresult
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        run: |
+          set -euo pipefail
+          if [ -d "/Applications/Xcode_16.2.app" ]; then
+            XCODE_APP="/Applications/Xcode_16.2.app"
+          elif [ -d "/Applications/Xcode_16.1.app" ]; then
+            XCODE_APP="/Applications/Xcode_16.1.app"
+          elif [ -d "/Applications/Xcode_16.app" ]; then
+            XCODE_APP="/Applications/Xcode_16.app"
+          else
+            echo "::error::Toolchain error: Xcode 16.x not found in /Applications. Refusing silent fallback to runner default Xcode." >&2
+            exit 1
+          fi
+
+          if ! sudo xcode-select -s "$XCODE_APP"; then
+            echo "::error::Toolchain error: xcode-select failed for $XCODE_APP." >&2
+            exit 1
+          fi
+
+          XCODE_VERSION="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_VERSION"
+          case "$XCODE_VERSION" in
+            "Xcode 16."*) ;;
+            *)
+              echo "::error::Toolchain error: expected Xcode 16.x after xcode-select, got '$XCODE_VERSION'." >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Preflight project and scheme
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          WORKSPACES=(*.xcworkspace)
+          PROJECTS=(*.xcodeproj)
+
+          if [ "${#WORKSPACES[@]}" -gt 0 ]; then
+            CONTAINER=(-workspace "${WORKSPACES[0]}")
+          elif [ "${#PROJECTS[@]}" -gt 0 ]; then
+            CONTAINER=(-project "${PROJECTS[0]}")
+          else
+            echo "::error::CI NOT READY (tests NOT VALIDATED): No .xcworkspace or .xcodeproj found in the repository root. Add the Xcode project and test target before CI can validate tests." >&2
+            exit 1
+          fi
+
+          echo "Using container: ${CONTAINER[*]}"
+          set +e
+          LIST_JSON="$(xcodebuild "${CONTAINER[@]}" -list -json 2>&1)"
+          LIST_STATUS=$?
+          set -e
+          if [ "$LIST_STATUS" -ne 0 ]; then
+            printf '%s\n' "$LIST_JSON" >&2
+            echo "::error::Toolchain/project preflight failed: xcodebuild -list exited $LIST_STATUS. Tests NOT VALIDATED." >&2
+            exit "$LIST_STATUS"
+          fi
+
+          set +e
+          SCHEME_CHECK="$(printf '%s' "$LIST_JSON" | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          root = data.get("workspace") or data.get("project") or {}
+          schemes = root.get("schemes") or []
+          print("Available schemes: " + (", ".join(schemes) if schemes else "(none)"))
+          sys.exit(0 if sys.argv[1] in schemes else 1)
+          ' "$SCHEME" 2>&1)"
+          SCHEME_STATUS=$?
+          set -e
+          printf '%s\n' "$SCHEME_CHECK"
+          if [ "$SCHEME_STATUS" -ne 0 ]; then
+            echo "::error::CI NOT READY (tests NOT VALIDATED): Scheme '$SCHEME' was not found in the selected container or project metadata could not be parsed." >&2
+            exit 1
+          fi
+
+      - name: Build and test
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          WORKSPACES=(*.xcworkspace)
+          PROJECTS=(*.xcodeproj)
+
+          if [ "${#WORKSPACES[@]}" -gt 0 ]; then
+            CONTAINER=(-workspace "${WORKSPACES[0]}")
+          elif [ "${#PROJECTS[@]}" -gt 0 ]; then
+            CONTAINER=(-project "${PROJECTS[0]}")
+          else
+            echo "::error::CI NOT READY (tests NOT VALIDATED): No .xcworkspace or .xcodeproj found; refusing build-only fallback." >&2
+            exit 1
+          fi
+
+          rm -rf "$RESULT_BUNDLE"
+          CMD=(xcodebuild
+            "${CONTAINER[@]}"
+            -scheme "$SCHEME"
+            -destination "$DESTINATION"
+            -resultBundlePath "$RESULT_BUNDLE"
+            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_REQUIRED=NO
+            test)
+
+          # Only a real, non-empty passing test run may pass this job. Never fall back to build-only.
+          set +e
+          if command -v xcbeautify >/dev/null 2>&1; then
+            "${CMD[@]}" 2>&1 | xcbeautify
+            TEST_STATUS=$?
+          else
+            "${CMD[@]}"
+            TEST_STATUS=$?
+          fi
+          set -e
+
+          if [ "$TEST_STATUS" -ne 0 ]; then
+            echo "::error::xcodebuild test failed (exit $TEST_STATUS). Test failures, missing/untestable test targets, and toolchain errors all fail CI here; build-only fallback is disabled." >&2
+            exit "$TEST_STATUS"
+          fi
+
+          if [ ! -d "$RESULT_BUNDLE" ]; then
+            echo "::error::TESTS NOT VALIDATED: xcodebuild exited 0 but result bundle '$RESULT_BUNDLE' was not created." >&2
+            exit 1
+          fi
+
+          set +e
+          SUMMARY_JSON="$(xcrun xcresulttool get test-results summary --path "$RESULT_BUNDLE" 2>&1)"
+          SUMMARY_STATUS=$?
+          set -e
+          if [ "$SUMMARY_STATUS" -ne 0 ]; then
+            printf '%s\n' "$SUMMARY_JSON" >&2
+            echo "::error::TESTS NOT VALIDATED: xcresulttool could not read '$RESULT_BUNDLE' (exit $SUMMARY_STATUS)." >&2
+            exit "$SUMMARY_STATUS"
+          fi
+
+          set +e
+          SUMMARY_COUNTS="$(printf '%s' "$SUMMARY_JSON" | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          counts = [data[k] for k in ("totalTestCount", "passedTests", "failedTests")]
+          if not all(isinstance(c, int) for c in counts):
+              raise SystemExit("Non-integer test count in summary")
+          print("\t".join(str(c) for c in counts) + "\t" + str(data["result"]))
+          ' 2>&1)"
+          PARSE_STATUS=$?
+          set -e
+          if [ "$PARSE_STATUS" -ne 0 ]; then
+            printf '%s\n' "$SUMMARY_COUNTS" >&2
+            echo "::error::TESTS NOT VALIDATED: could not parse test counts/result from xcresulttool summary." >&2
+            exit 1
+          fi
+
+          IFS=$'\t' read -r TOTAL_TESTS PASSED_TESTS FAILED_TESTS TEST_RESULT <<< "$SUMMARY_COUNTS"
+          echo "Test summary: result=$TEST_RESULT, total=$TOTAL_TESTS, passed=$PASSED_TESTS, failed=$FAILED_TESTS"
+
+          if [ "$TOTAL_TESTS" -eq 0 ]; then
+            echo "::error::CI NOT READY (TESTS NOT VALIDATED): 0 tests executed for scheme '$SCHEME'. Add a test target and test cases; an empty test run never counts as green." >&2
+            exit 1
+          fi
+          if [ "$FAILED_TESTS" -ne 0 ] || [ "$PASSED_TESTS" -le 0 ] || [ "$TEST_RESULT" != "Passed" ]; then
+            echo "::error::Tests did not pass cleanly: result=$TEST_RESULT, passed=$PASSED_TESTS, failed=$FAILED_TESTS, total=$TOTAL_TESTS." >&2
+            exit 1
+          fi
+
+          echo "::notice::All executed tests passed ($PASSED_TESTS passed, $FAILED_TESTS failed, $TOTAL_TESTS total)."
+
+      - name: Upload test results
+        if: always() && hashFiles('TestResults.xcresult/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-test-results
+          path: TestResults.xcresult
+          retention-days: 14
