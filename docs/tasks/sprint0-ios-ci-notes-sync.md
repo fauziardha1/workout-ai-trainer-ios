@@ -2,7 +2,7 @@
 
 ## Apa (What)
 - Task: Sprint 0 work item "Publish scaffold and verify repository/CI setup" in `docs/SPRINT_0_PLAN.md` (no GitHub issue exists yet; verified `total_count: 0` via GitHub issue search on 2026-12-29). Requested by Product Lead on 2026-12-29.
-- Deliverable: Docs-only PR from branch `chore/ci-notes-sync` into `main` (PR link recorded below once opened: PENDING_PR_URL).
+- Deliverable: Docs-only PR from branch `chore/ci-notes-sync` into `main` (PR link recorded below once opened: https://github.com/fauziardha1/workout-ai-trainer-ios/pull/1).
 
 ## Kenapa (Why)
 - Problem being solved: `.github/workflows/ios-ci-notes.md` on `main` still described the old scaffold behavior: fallback to `build` after `test` fails, fallback to runner default Xcode, an empty repository with push blocked, and an un-done TODO to remove the build fallback. That contradicts the fail-closed `ios-ci.yml` on `main` and misleads reviewers and gates.
@@ -31,8 +31,8 @@
 - [x] Logs / test output: local verification script output pasted in the PR body (`CONSISTENCY CHECK PASSED`); PR diff cross-checked against `ios-ci.yml` at `d67f7999` and GitHub REST API responses (Actions runs/jobs, root contents, branch protection flag, issue count).
 - [x] Error messages (if any, and how resolved): previous note text was stale rather than a runtime error; real CI Run #2 fails at `Preflight project and scheme` by design because `main` has no app project (expected until iOS adds the project and test target).
 - [x] Links: PR, CI run, build:
-  - PR: PENDING_PR_URL
-  - Latest PR CI checks (always tracks final HEAD): PENDING_PR_CHECKS_URL (expected red at preflight until app project lands).
+  - PR: https://github.com/fauziardha1/workout-ai-trainer-ios/pull/1
+  - Latest PR CI checks (always tracks final HEAD): https://github.com/fauziardha1/workout-ai-trainer-ios/pull/1/checks (expected red at preflight until app project lands).
   - Existing `main` CI run #2 (proof of fail-closed preflight): https://github.com/fauziardha1/workout-ai-trainer-ios/actions/runs/52472540125 (not a test pass).
   - App build link: none (no app project yet).
 
